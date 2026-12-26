@@ -48,7 +48,7 @@ class CausalSelfAttention(nn.Module):
         """
         batch_size, length, embedding_size = x.shape
         q, k, v = self.c_attn(x).chunk(3, dim=-1)
-        # Each of q, k, v has shape (B, number of heads, T, head size).
+        # Each of q, k, v has shape (B, number of heads :=H, T, head size).
         q, k, v = [a.reshape(batch_size, length, self.n_head, self.head_dim)
                    .transpose(1, 2) for a in (q, k, v)]
         # True means the query may attend to the key position.
@@ -58,10 +58,14 @@ class CausalSelfAttention(nn.Module):
         # Compute scaled dot-product scores, mask future positions before
         # softmax, apply attention dropout, and aggregate the Value vectors.
         # Output: out (same shape as v). Do not use prebuilt attention.
-        raise NotImplementedError("TODO 2a: masked multi-head attention")
+        scores = (q @ k.transpose(-2, -1)) / math.sqrt(self.head_dim) # tranpose로 dim 맞추기
+        scores = scores.masked_fill(~mask, float("-inf"))
+        attention_weight = F.softmax(scores, dim=-1) # (B, H, T, T)
+        attention_weight = self.attn_dropout(attention_weight) 
+        attention = attention_weight @ v # (B, H, T, T) @ (B, H, T, head_dim) 
         # END_YOUR_CODE: 2a
-        out = out.transpose(1, 2).reshape(batch_size, length, embedding_size)
-        return self.resid_dropout(self.c_proj(out))
+        attention = attention.transpose(1, 2).reshape(batch_size, length, embedding_size)
+        return self.resid_dropout(self.c_proj(attention))
 
 
 class MLP(nn.Module):
@@ -90,7 +94,15 @@ class Block(nn.Module):
         # Inputs: x, self.attn, self.mlp, self.ln_1, self.ln_2.
         # Perform Add & Norm after attention, then after FeedForward.
         # Output: return updated embeddings (same shape as x).
-        raise NotImplementedError("TODO 2b: Transformer block")
+
+        # Masked Multi-head Attention 후 Residual Connection(Add), LayerNorm(Norm) 적용
+        x = self.ln_1(x + self.attn(x))
+
+        # FeedForward(MLP) 후 2nd Residual Connection(Add), LayerNorm(Norm) 적용
+        x = self.ln_2(x + self.mlp(x))
+
+        # return updated embedding vector (input x와 동일한 shape: (B, T, n_embd))
+        return x
         # END_YOUR_CODE: 2b
 
 
@@ -131,7 +143,21 @@ class GPT(nn.Module):
         # Combine the embeddings, apply dropout, pass through the blocks,
         # and obtain the raw vocabulary scores using the final linear layer.
         # Output: return logits (B, T, V); do not apply softmax here.
-        raise NotImplementedError("TODO 2c: GPT forward")
+
+        # add token/position_embeddings
+        # token_embeddings: (B, T, n_embd), position_embeddings: (T, n_embd)
+        # board casting 주의
+        x = self.drop(token_embeddings + position_embeddings)
+
+        # throw 6 Transformer blocks
+        # context가 반영된다
+        for block in self.blocks:
+            x = block(x)
+
+        # cal. logits(점수) to do Unembedding
+        # do not softmax
+        logits = self.lm_head(x) # (B, T, V)
+        return logits
         # END_YOUR_CODE: 2c
 
     def num_parameters(self):
@@ -149,7 +175,11 @@ def causal_lm_loss(logits, targets):
     # Inputs: scores, correct_tokens (already aligned).
     # Output: return the mean cross-entropy loss as a scalar tensor.
     # You may use F.cross_entropy.
-    raise NotImplementedError("TODO 2d: next-token loss")
+
+    # scores(predict): (B*T, V)
+    # correct_tokens: (B*T,)
+    # return avg Cross-Entropy loss
+    return F.cross_entropy(scores, correct_tokens)
     # END_YOUR_CODE: 2d
 
 
@@ -193,7 +223,26 @@ def generate(model, idx, max_new_tokens, temperature=0.0, top_k=None, generator=
             # Predict the next token from the last position of context,
             # choose it with the helper, and append it to the full idx.
             # Output: update idx by adding one token per sequence.
-            raise NotImplementedError("TODO 2e: text generation")
+
+            # 최대 block_size 길이로 잘린 curr_context을
+            #  모델에 통과시켜 logits 계산: (B, T, V)
+            logits = model(context)
+
+            # last score만 추출(predict next token에 필요): (B, V)
+            last_logits = logits[:, -1, :]
+
+            # 다음 token ID 선택(1개): (B, 1)
+            # def select_next_token(scores, temperature=0.0, top_k=None, generator=None):
+            #    Provided helper: choose the most likely token, or sample if requested.
+            next_token = select_next_token(
+                last_logits,
+                temperature=temperature,
+                top_k=top_k,
+                generator=generator,
+            )
+
+            # 선택된 토큰을 기존 전체 시퀀스 idx의 끝에 이어 붙여 업데이트: (B, T + 1)
+            idx = torch.cat((idx, next_token), dim=1)
             # END_YOUR_CODE: 2e
         return idx
     finally:
